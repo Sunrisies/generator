@@ -18,12 +18,12 @@ cd web && npm install && npm run build && cd ..   # 构建前端
 cargo run --release                                # 启动后端
 ```
 
-打开 http://127.0.0.1:3000。
+打开 http://127.0.0.1:13333。
 
 ## 前端开发（热更新）
 
 终端 1 启动后端：`cargo run`
-终端 2 启动 Vite：`cd web && npm run dev`，打开 http://127.0.0.1:5173（`/api` 自动代理到 3000 端口）。
+终端 2 启动 Vite：`cd web && npm run dev`，打开 http://127.0.0.1:5173（`/api` 自动代理到 13333 端口）。
 
 ## 环境变量
 
@@ -35,7 +35,7 @@ cargo run --release                                # 启动后端
 - `AUDIT_DB`（可选）：SQLite 数据库路径，默认 `audit.db`；Docker 中为 `/app/data/audit.db`
 - `AUDIT_LOG_FILE`（可选）：旧 JSONL 日志迁移源，迁移成功后改名为 `.imported`。数据库日志时间按北京时间记录
 - 运行镜像是 scratch，不能使用 `docker exec ... sh`；使用 `docker logs image-generator` 查看日志
-- `PORT`：默认 3000
+- `PORT`：默认 13333
 
 ## 一条命令发布（本地构建，服务器运行 Docker）
 
@@ -77,7 +77,7 @@ bash deploy/deploy.sh
 ```env
 SENSENOVA_API_KEY=sk-你的真实密钥
 PAGE_PASSWORD=一段足够长的随机密码
-PORT=3000
+PORT=13333
 RUST_LOG=info
 ```
 
@@ -114,7 +114,7 @@ docker compose up -d --build
 ```bash
 export SENSENOVA_API_KEY='sk-真实密钥'
 export PAGE_PASSWORD='一段足够长的随机密码'
-export PORT=3000
+export PORT=13333
 ```
 
 4. 构建并启动：
@@ -130,7 +130,7 @@ cargo build --release
 sudo caddy reload --config /etc/caddy/Caddyfile
 ```
 
-Caddy 会自动申请 HTTPS 证书。Rust 只监听 `127.0.0.1:3000`，外部无法直接访问应用端口。
+Caddy 会自动申请 HTTPS 证书。Rust 只监听 `127.0.0.1:13333`，外部无法直接访问应用端口。
 
 ## 安全说明
 

@@ -19,11 +19,11 @@ for name in DEPLOY_HOST DEPLOY_USER DEPLOY_PATH UPSTREAM; do
   [[ -n "${!name:-}" ]] || { printf '%s 在 %s 中未定义。\n' "$name" "$CONFIG_FILE" >&2; exit 1; }
 done
 
-# UPSTREAM 格式：主机端口:容器端口，例如 13333:3000
+# UPSTREAM 格式：主机端口:容器端口，例如 13333:13333
 HOST_PORT="${UPSTREAM%%:*}"
 CONTAINER_PORT="${UPSTREAM#*:}"
 [[ "$UPSTREAM" == *:* && -n "$HOST_PORT" && -n "$CONTAINER_PORT" && "$HOST_PORT" =~ ^[0-9]+$ && "$CONTAINER_PORT" =~ ^[0-9]+$ ]] || {
-  printf 'UPSTREAM 格式错误，应为 主机端口:容器端口，例如 13333:3000。\n' >&2
+  printf 'UPSTREAM 格式错误，应为 主机端口:容器端口，例如 13333:13333。\n' >&2
   exit 1
 }
 
