@@ -1,17 +1,38 @@
-# 晨光 · AI 影像工坊
+# 晨光 · AI 工坊
 
-Rust + 单文件 HTML 的 SenseNova 图片生成页面。API Key 只存在服务端，页面需要访问密码登录。
+Rust (axum) + Vite/Vue 的 AI 工作台：SenseNova 图片生成 + MiMo 文本转语音。API Key 只存在服务端，页面需要访问密码登录。
+
+## 目录结构
+
+- `src/`：Rust 后端（登录会话、`/api/generate`、`/api/tts`、托管前端静态文件）
+- `web/`：Vite + Vue 3 前端（组件在 `web/src/components/`，构建产物 `web/dist`）
 
 ## 本地运行
 
 ```bash
 cp .env.example .env
-# 编辑 .env，填写真实的 SENSENOVA_API_KEY 和 PAGE_PASSWORD
+# 编辑 .env，填写 SENSENOVA_API_KEY、MIMO_API_KEY 和 PAGE_PASSWORD
 export $(grep -v '^#' .env | xargs)
-cargo run --release
+
+cd web && npm install && npm run build && cd ..   # 构建前端
+cargo run --release                                # 启动后端
 ```
 
 打开 http://127.0.0.1:3000。
+
+## 前端开发（热更新）
+
+终端 1 启动后端：`cargo run`
+终端 2 启动 Vite：`cd web && npm run dev`，打开 http://127.0.0.1:5173（`/api` 自动代理到 3000 端口）。
+
+## 环境变量
+
+- `SENSENOVA_API_KEY`：SenseNova 图片生成密钥
+- `MIMO_API_KEY`：MiMo TTS 密钥
+- `MIMO_BASE_URL`（可选）：默认 `https://token-plan-cn.xiaomimimo.com/v1`
+- `PAGE_PASSWORD`：页面访问密码
+- `STATIC_DIR`（可选）：前端静态目录，默认 `web/dist`
+- `PORT`：默认 3000
 
 ## 一条命令发布（本地构建，服务器运行 Docker）
 
@@ -23,6 +44,7 @@ cargo run --release
 mkdir -p /opt/image-generator
 cat > /opt/image-generator/.env <<'EOF'
 SENSENOVA_API_KEY=sk-你的真实密钥
+MIMO_API_KEY=sk-你的mimo密钥
 PAGE_PASSWORD=一段足够长的随机密码
 RUST_LOG=info
 EOF

@@ -12,11 +12,9 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, env, net::SocketAddr, sync::Arc, time::{Duration, Instant}};
 use tokio::sync::Mutex;
-use tower_http::{limit::RequestBodyLimitLayer, trace::TraceLayer};
-
-const PAGE: &str = include_str!("../static/index.html");
+use tower_http::{limit::RequestBodyLimitLayer, services::{ServeDir, ServeFile}, trace::TraceLayer};
 const SESSION_COOKIE: &str = "image_session";
-#[derive(Clone,Debug)]
+#[derive(Clone)]
 struct AppState {
     api_key: String,
     tts_api_key: String,
@@ -51,11 +49,6 @@ async fn session_status() -> impl IntoResponse {
     Json(LoginResult { ok: true })
 }
 
-async fn index() -> impl IntoResponse {
-    let mut response = PAGE.into_response();
-    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-    response
-}
 
 async fn login(State(state): State<AppState>, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(body): Json<LoginBody>) -> Response {
     let ip = addr.ip().to_string();
@@ -154,10 +147,12 @@ async fn main() {
 
     tracing_subscriber::fmt().with_env_filter(env::var("RUST_LOG").unwrap_or_else(|_| "info".into())).init();
     let state = AppState { api_key: env::var("SENSENOVA_API_KEY").expect("SENSENOVA_API_KEY is required"), tts_api_key: env::var("MIMO_API_KEY").expect("MIMO_API_KEY is required"), tts_base_url: env::var("MIMO_BASE_URL").unwrap_or_else(|_| "https://token-plan-cn.xiaomimimo.com/v1".into()), page_password: env::var("PAGE_PASSWORD").expect("PAGE_PASSWORD is required"), sessions: Default::default(), failed_logins: Default::default(), http: Client::builder().timeout(Duration::from_secs(120)).build().unwrap() };
-    let state_clone = state.clone();
-     tracing::info!("state:{:?}",state_clone);
     let protected = Router::new().route("/api/generate", post(generate)).route("/api/tts", post(tts)).route_layer(middleware::from_fn_with_state(state.clone(), require_session));
-    let app = Router::new().route("/", get(index)).route("/api/login", post(login)).route("/api/logout", post(logout)).route("/api/session", get(session_status).layer(middleware::from_fn_with_state(state.clone(), require_session))).merge(protected).layer(RequestBodyLimitLayer::new(64 * 1024)).layer(TraceLayer::new_for_http()).with_state(state);
+    // 前端：Vite 构建产物（web/dist 或 STATIC_DIR 指定目录）
+    let static_dir = env::var("STATIC_DIR").unwrap_or_else(|_| "web/dist".into());
+    let index_html = format!("{static_dir}/index.html");
+    let static_service = ServeDir::new(&static_dir).not_found_service(ServeFile::new(&index_html));
+    let app = Router::new().route("/api/login", post(login)).route("/api/logout", post(logout)).route("/api/session", get(session_status).layer(middleware::from_fn_with_state(state.clone(), require_session))).merge(protected).fallback_service(static_service).layer(RequestBodyLimitLayer::new(64 * 1024)).layer(TraceLayer::new_for_http()).with_state(state);
     let addr = SocketAddr::from(([0, 0, 0, 0], env::var("PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(3000)));
     
     tracing::info!(%addr, "image generator listening");
