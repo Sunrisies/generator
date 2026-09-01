@@ -32,19 +32,24 @@ cargo run --release                                # 启动后端
 - `MIMO_BASE_URL`（可选）：默认 `https://token-plan-cn.xiaomimimo.com/v1`
 - `PAGE_PASSWORD`：页面访问密码
 - `STATIC_DIR`（可选）：前端静态目录，默认 `web/dist`
+- `AUDIT_DB`（可选）：SQLite 数据库路径，默认 `audit.db`；Docker 中为 `/app/data/audit.db`
+- `AUDIT_LOG_FILE`（可选）：旧 JSONL 日志迁移源，迁移成功后改名为 `.imported`。数据库日志时间按北京时间记录
+- 运行镜像是 scratch，不能使用 `docker exec ... sh`；使用 `docker logs image-generator` 查看日志
 - `PORT`：默认 3000
 
 ## 一条命令发布（本地构建，服务器运行 Docker）
 
 本项目已经改为只运行 Rust 容器，不再运行自己的 Caddy。服务器使用一个公共 Caddy 统一监听 80/443，域名 `image.sunrise1024.top` 转发到 `127.0.0.1:3001`。
 
-服务器先准备：
+服务器先准备（审计数据库持久化在 `/opt/image-generator/data`）：
 
 ```bash
 mkdir -p /opt/image-generator
 cat > /opt/image-generator/.env <<'EOF'
 SENSENOVA_API_KEY=sk-你的真实密钥
 MIMO_API_KEY=sk-你的mimo密钥
+ADMIN_PASSWORD=一段管理员密码
+AUDIT_DB=/app/data/audit.db
 PAGE_PASSWORD=一段足够长的随机密码
 RUST_LOG=info
 EOF
@@ -65,7 +70,7 @@ bash deploy/deploy.sh
 
 脚本会：本地构建镜像 → 导出 gzip 镜像 → SSH 上传 → 服务器导入 → 重建 `image-generator` 容器 → 更新公共 Caddy 的域名路由 → 校验并 reload Caddy → 检查应用健康状态。
 
-服务器不需要 Rust，只需要 Docker、Docker Compose、curl 和 Python 3。服务器的 `.env` 不会从本地上传，脚本只读取服务器上的 `.env`。
+服务器不需要 Rust，只需要 Docker、Docker Compose、curl 和 Python 3。服务器的 `.env` 不会从本地上传，脚本只读取服务器上的 `.env`。最终运行镜像使用 musl + scratch，体积更小；容器内没有 shell，排查请使用 `docker logs`。
 
 目录中创建 `.env`：
 

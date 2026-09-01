@@ -1,8 +1,13 @@
-<script setup>
+<script setup lang="ts">
 import { ref } from 'vue'
 import { generateSpeech } from '../api'
 
-const voiceGroups = [
+interface VoiceGroup {
+  label: string
+  voices: string[]
+}
+
+const voiceGroups: VoiceGroup[] = [
   { label: '中文', voices: ['冰糖', '茉莉', '苏打', '白桦'] },
   { label: '英文', voices: ['Mia', 'Chloe', 'Milo', 'Dean'] },
 ]
@@ -26,12 +31,12 @@ async function speak() {
   try {
     const result = await generateSpeech(
       { text: text.value, style: style.value, voice: voice.value },
-      (s) => { seconds.value = s },
+      (s: number) => { seconds.value = s },
     )
     audioUrl.value = URL.createObjectURL(result.blob)
     status.value = `DONE · 语音已生成（${result.seconds.toFixed(1)} 秒）`
   } catch (e) {
-    status.value = 'ERROR · ' + e.message
+    status.value = 'ERROR · ' + (e as Error).message
   } finally {
     speaking.value = false
   }

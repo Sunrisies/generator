@@ -1,9 +1,11 @@
-<script setup>
+<script setup lang="ts">
 import { ref } from 'vue'
 import { generateImage } from '../api'
 
+type CanvasSize = '1024x1024' | '1536x1024' | '1024x1536'
+
 const prompt = ref('一只海獭宝宝漂浮在平静海面上，柔和晨光，写实摄影风格')
-const size = ref('1024x1024')
+const size = ref<CanvasSize>('1024x1024')
 const watermark = ref(false)
 const generating = ref(false)
 const imageUrl = ref('')
@@ -17,7 +19,7 @@ async function generate() {
     imageUrl.value = await generateImage({ prompt: prompt.value, size: size.value, watermark: watermark.value })
     status.value = 'DONE · 影像已生成'
   } catch (e) {
-    status.value = 'ERROR · ' + e.message
+    status.value = 'ERROR · ' + (e as Error).message
   } finally {
     generating.value = false
   }

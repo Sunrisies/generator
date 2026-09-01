@@ -1,35 +1,51 @@
-<script setup>
-import { ref, onMounted } from 'vue'
-import { checkSession, login as apiLogin, logout as apiLogout } from './api'
+<script setup lang="ts">
+import { ref, computed, onMounted } from 'vue'
+import { checkSession, login as apiLogin } from './api'
 import ImageGenerator from './components/ImageGenerator.vue'
 import TtsPanel from './components/TtsPanel.vue'
+import LogsPanel from './components/LogsPanel.vue'
+
+type Mode = 'image' | 'voice' | 'logs'
+
+interface Tab {
+  key: Mode
+  label: string
+}
 
 const authenticated = ref(false)
+const isAdmin = ref(false)
 const password = ref('')
 const loginError = ref('')
 const loggingIn = ref(false)
-const mode = ref('image')
+const mode = ref<Mode>('image')
 
-const tabs = [
-  { key: 'image', label: '影像 IMAGE' },
-  { key: 'voice', label: '语音 VOICE' },
-]
+const tabs = computed<Tab[]>(() => {
+  const list: Tab[] = [
+    { key: 'image', label: '影像 IMAGE' },
+    { key: 'voice', label: '语音 VOICE' },
+  ]
+  if (isAdmin.value) list.push({ key: 'logs', label: '日志 LOGS' })
+  return list
+})
 
 onMounted(async () => {
-  try {
-    authenticated.value = (await checkSession()).ok
-  } catch { /* 网络异常时保持未登录 */ }
+  const session = await checkSession()
+  if (session) {
+    authenticated.value = true
+    isAdmin.value = session.admin
+  }
 })
 
 async function login() {
   loggingIn.value = true
   loginError.value = ''
   try {
-    await apiLogin(password.value)
+    const session = await apiLogin(password.value)
     authenticated.value = true
+    isAdmin.value = session.admin
     password.value = ''
   } catch (e) {
-    loginError.value = e.message
+    loginError.value = (e as Error).message
   } finally {
     loggingIn.value = false
   }
@@ -69,5 +85,6 @@ async function login() {
 
     <ImageGenerator v-if="mode === 'image'" />
     <TtsPanel v-else-if="mode === 'voice'" />
+    <LogsPanel v-else-if="mode === 'logs'" />
   </main>
 </template>
