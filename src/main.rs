@@ -19,6 +19,8 @@ const SESSION_COOKIE: &str = "image_session";
 #[derive(Clone,Debug)]
 struct AppState {
     api_key: String,
+    tts_api_key: String,
+    tts_base_url: String,
     page_password: String,
     sessions: Arc<Mutex<HashMap<String, Instant>>>,
     failed_logins: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
@@ -27,6 +29,7 @@ struct AppState {
 
 #[derive(Deserialize)] struct LoginBody { password: String }
 #[derive(Deserialize)] struct GenerateBody { prompt: String, size: Option<String>, n: Option<u8>, watermark: Option<bool> }
+#[derive(Deserialize)] struct TtsBody { text: String, style: Option<String>, voice: Option<String> }
 #[derive(Serialize)] struct LoginResult { ok: bool }
 #[derive(Serialize)] struct ErrorBody { error: String }
 
@@ -91,6 +94,55 @@ async fn generate(State(state): State<AppState>, Json(body): Json<GenerateBody>)
     }
 }
 
+async fn tts(State(state): State<AppState>, Json(body): Json<TtsBody>) -> Response {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    use futures_util::StreamExt;
+    let text = body.text.trim();
+    if text.is_empty() || text.len() > 4000 { return error(StatusCode::BAD_REQUEST, "文本不能为空且不能超过 4000 个字符"); }
+    let style = body.style.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Natural, warm and clear tone at a comfortable pace.");
+    let voice = body.voice.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("冰糖");
+    let payload = serde_json::json!({
+        "model": "mimo-v2.5-tts",
+        "messages": [
+            { "role": "user", "content": style },
+            { "role": "assistant", "content": text }
+        ],
+        "audio": { "format": "wav", "voice": voice },
+        "stream": true
+    });
+    let url = format!("{}/chat/completions", state.tts_base_url.trim_end_matches('/'));
+    let res = match state.http.post(&url).bearer_auth(&state.tts_api_key).json(&payload).send().await {
+        Ok(res) if res.status().is_success() => res,
+        Ok(res) => { let status = res.status(); let detail = res.text().await.unwrap_or_default(); tracing::warn!(%status, %detail, "TTS request failed"); return error(StatusCode::BAD_GATEWAY, "语音生成服务暂时不可用"); }
+        Err(err) => { tracing::error!(%err, "TTS request error"); return error(StatusCode::BAD_GATEWAY, "无法连接语音生成服务"); }
+    };
+    // 流式转发：上游每收到一块 PCM 就立刻推给前端，前端据此显示生成进度
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(16);
+    tokio::spawn(async move {
+        let mut line = String::new();
+        let mut stream = res.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let bytes = match chunk { Ok(b) => b, Err(err) => { tracing::error!(%err, "TTS stream error"); return; } };
+            line.push_str(&String::from_utf8_lossy(&bytes));
+            while let Some(pos) = line.find('\n') {
+                let l = line[..pos].trim().to_string(); line.drain(..=pos);
+                let Some(data) = l.strip_prefix("data:").map(str::trim) else { continue };
+                if data == "[DONE]" { continue }
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
+                    if let Some(b64) = json.pointer("/choices/0/delta/audio/data").and_then(|v| v.as_str()) {
+                        match B64.decode(b64) {
+                            Ok(pcm) => if tx.send(Ok(bytes::Bytes::from(pcm))).await.is_err() { return; },
+                            Err(err) => { tracing::error!(%err, "TTS base64 decode failed"); return; }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let body = Body::from_stream(futures_util::stream::unfold(rx, |mut rx| async { rx.recv().await.map(|item| (item, rx)) }));
+    ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CACHE_CONTROL, "no-cache")], body).into_response()
+}
+
 #[tokio::main]
 async fn main() {
     // 从当前工作目录读取 .env；已存在的系统环境变量优先级更高。
@@ -101,10 +153,10 @@ async fn main() {
     }
 
     tracing_subscriber::fmt().with_env_filter(env::var("RUST_LOG").unwrap_or_else(|_| "info".into())).init();
-    let state = AppState { api_key: env::var("SENSENOVA_API_KEY").expect("SENSENOVA_API_KEY is required"), page_password: env::var("PAGE_PASSWORD").expect("PAGE_PASSWORD is required"), sessions: Default::default(), failed_logins: Default::default(), http: Client::builder().timeout(Duration::from_secs(120)).build().unwrap() };
+    let state = AppState { api_key: env::var("SENSENOVA_API_KEY").expect("SENSENOVA_API_KEY is required"), tts_api_key: env::var("MIMO_API_KEY").expect("MIMO_API_KEY is required"), tts_base_url: env::var("MIMO_BASE_URL").unwrap_or_else(|_| "https://token-plan-cn.xiaomimimo.com/v1".into()), page_password: env::var("PAGE_PASSWORD").expect("PAGE_PASSWORD is required"), sessions: Default::default(), failed_logins: Default::default(), http: Client::builder().timeout(Duration::from_secs(120)).build().unwrap() };
     let state_clone = state.clone();
      tracing::info!("state:{:?}",state_clone);
-    let protected = Router::new().route("/api/generate", post(generate)).route_layer(middleware::from_fn_with_state(state.clone(), require_session));
+    let protected = Router::new().route("/api/generate", post(generate)).route("/api/tts", post(tts)).route_layer(middleware::from_fn_with_state(state.clone(), require_session));
     let app = Router::new().route("/", get(index)).route("/api/login", post(login)).route("/api/logout", post(logout)).route("/api/session", get(session_status).layer(middleware::from_fn_with_state(state.clone(), require_session))).merge(protected).layer(RequestBodyLimitLayer::new(64 * 1024)).layer(TraceLayer::new_for_http()).with_state(state);
     let addr = SocketAddr::from(([0, 0, 0, 0], env::var("PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(3000)));
     
