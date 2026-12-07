@@ -7,9 +7,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use rand::{distributions::Alphanumeric, Rng};
+use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     env,
@@ -17,6 +18,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use tower_http::{
     limit::RequestBodyLimitLayer,
@@ -24,15 +26,24 @@ use tower_http::{
     trace::TraceLayer,
 };
 const SESSION_COOKIE: &str = "image_session";
+const IMAGE_MODEL: &str = "sensenova-u1.6-lite";
+const SESSION_TTL: Duration = Duration::from_secs(60 * 60 * 24 * 7);
+const MAX_LOGIN_FAILURES: u32 = 8;
+const LOGIN_COOLDOWN: Duration = Duration::from_secs(900);
 #[derive(Clone)]
 struct AppState {
     api_key: String,
     tts_api_key: String,
     tts_base_url: String,
+    tts_mode: String,
     page_password: String,
     admin_password: Option<String>,
     sessions: Arc<Mutex<HashMap<String, Session>>>,
     failed_logins: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
+    /// 每个 IP 的调用节流: ip -> (窗口起始时间, 计数)
+    rate_limits: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
+    /// 允许代理的图片域名（精确匹配 hostname）
+    image_host_allowlist: Vec<String>,
     audit_db: Arc<Mutex<rusqlite::Connection>>,
     http: Client,
 }
@@ -41,6 +52,65 @@ struct AppState {
 struct Session {
     expires: Instant,
     admin: bool,
+}
+
+/// 恒定时间比较密码（先 SHA-256 定长，避免长度差泄漏）
+fn password_matches(input: &str, expected: &str) -> bool {
+    let a = Sha256::digest(input.as_bytes());
+    let b = Sha256::digest(expected.as_bytes());
+    bool::from(a.ct_eq(&b))
+}
+
+/// 从 Caddy 注入的 X-Forwarded-For 中提取真实客户端 IP；取最左侧（原始客户端）。
+/// 没有反向代理头时回退到直连 SocketAddr。
+fn client_ip(headers: &HeaderMap, addr: &SocketAddr) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.parse::<std::net::IpAddr>().is_ok())
+        .map(str::to_owned)
+        .unwrap_or_else(|| addr.ip().to_string())
+}
+
+/// 生成密码学安全的会话 token
+fn new_session_token() -> String {
+    OsRng
+        .sample_iter(&Alphanumeric)
+        .take(48)
+        .map(char::from)
+        .collect()
+}
+
+fn token_hash(token: &str) -> String {
+    hex_encode(&Sha256::digest(token.as_bytes()))
+}
+
+/// 简单的滑动窗口节流：窗口内超过 max 次就返回 429。返回是否允许。
+async fn rate_limit(state: &AppState, ip: &str, max: u32, window: Duration) -> bool {
+    let mut limits = state.rate_limits.lock().await;
+    let now = Instant::now();
+    limits.retain(|_, (start, _)| now.duration_since(*start) < window);
+    let entry = limits.entry(ip.to_owned()).or_insert((now, 0));
+    if now.duration_since(entry.0) >= window {
+        *entry = (now, 0);
+    }
+    if entry.1 >= max {
+        return false;
+    }
+    entry.1 += 1;
+    true
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0xf) as usize] as char);
+    }
+    s
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -155,6 +225,17 @@ fn session_token(req: &Request<Body>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// 校验 token 并顺带清理过期会话；返回 (是否有效, 是否管理员)
+async fn session_check(state: &AppState, token: &str) -> (bool, bool) {
+    let mut sessions = state.sessions.lock().await;
+    let now = Instant::now();
+    sessions.retain(|_, s| s.expires > now);
+    match sessions.get(token) {
+        Some(s) => (true, s.admin),
+        None => (false, false),
+    }
+}
+
 fn error(status: StatusCode, message: impl Into<String>) -> Response {
     (
         status,
@@ -171,12 +252,7 @@ async fn require_session(
     next: Next,
 ) -> Response {
     let valid = if let Some(token) = session_token(&req) {
-        state
-            .sessions
-            .lock()
-            .await
-            .get(&token)
-            .is_some_and(|s| s.expires > Instant::now())
+        session_check(&state, &token_hash(&token)).await.0
     } else {
         false
     };
@@ -189,12 +265,7 @@ async fn require_session(
 
 async fn require_admin(State(state): State<AppState>, req: Request<Body>, next: Next) -> Response {
     let admin = if let Some(token) = session_token(&req) {
-        state
-            .sessions
-            .lock()
-            .await
-            .get(&token)
-            .is_some_and(|s| s.admin && s.expires > Instant::now())
+        session_check(&state, &token_hash(&token)).await.1
     } else {
         false
     };
@@ -207,12 +278,7 @@ async fn require_admin(State(state): State<AppState>, req: Request<Body>, next: 
 
 async fn session_status(State(state): State<AppState>, req: Request<Body>) -> Response {
     let admin = if let Some(token) = session_token(&req) {
-        state
-            .sessions
-            .lock()
-            .await
-            .get(&token)
-            .is_some_and(|s| s.admin)
+        session_check(&state, &token_hash(&token)).await.1
     } else {
         false
     };
@@ -289,11 +355,11 @@ async fn login(
     headers: HeaderMap,
     Json(body): Json<LoginBody>,
 ) -> Response {
-    let ip = addr.ip().to_string();
+    let ip = client_ip(&headers, &addr);
     let now = Instant::now();
     let mut failures = state.failed_logins.lock().await;
     if let Some((count, last)) = failures.get(&ip) {
-        if *count >= 8 && now.duration_since(*last) < Duration::from_secs(900) {
+        if *count >= MAX_LOGIN_FAILURES && now.duration_since(*last) < LOGIN_COOLDOWN {
             return error(
                 StatusCode::TOO_MANY_REQUESTS,
                 "尝试次数过多，请 15 分钟后再试",
@@ -303,9 +369,9 @@ async fn login(
     let is_admin = state
         .admin_password
         .as_deref()
-        .is_some_and(|p| body.password.as_bytes() == p.as_bytes());
+        .is_some_and(|p| password_matches(&body.password, p));
     if body.password.trim().is_empty()
-        || (!is_admin && body.password.as_bytes() != state.page_password.as_bytes())
+        || (!is_admin && !password_matches(&body.password, &state.page_password))
     {
         let entry = failures.entry(ip.clone()).or_insert((0, now));
         entry.0 += 1;
@@ -314,15 +380,11 @@ async fn login(
     }
     failures.remove(&ip);
     drop(failures);
-    let token: String = rand::thread_rng()
-        .sample_iter(&Alphanumeric)
-        .take(48)
-        .map(char::from)
-        .collect();
+    let token = new_session_token();
     state.sessions.lock().await.insert(
-        token.clone(),
+        token_hash(&token),
         Session {
-            expires: now + Duration::from_secs(60 * 60 * 24 * 7),
+            expires: now + SESSION_TTL,
             admin: is_admin,
         },
     );
@@ -349,16 +411,8 @@ async fn login(
 }
 
 async fn logout(State(state): State<AppState>, req: Request<axum::body::Body>) -> Response {
-    if let Some(token) = req
-        .headers()
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|c| {
-            c.split(';')
-                .find_map(|p| p.trim().strip_prefix(&format!("{SESSION_COOKIE}=")))
-        })
-    {
-        state.sessions.lock().await.remove(token);
+    if let Some(token) = session_token(&req) {
+        state.sessions.lock().await.remove(&token_hash(&token));
     }
     let mut response = Json(LoginResult {
         ok: true,
@@ -375,6 +429,7 @@ async fn logout(State(state): State<AppState>, req: Request<axum::body::Body>) -
 async fn generate(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<GenerateBody>,
 ) -> Response {
     let prompt = body.prompt.trim();
@@ -384,15 +439,12 @@ async fn generate(
             "提示词不能为空且不能超过 4000 个字符",
         );
     }
-    audit_log(
-        &state,
-        &addr.ip().to_string(),
-        "影像生成",
-        "sensenova-u1.5-lite",
-        prompt,
-    )
-    .await;
-    let payload = serde_json::json!({ "model": "sensenova-u1.5-lite", "prompt": prompt, "n": body.n.unwrap_or(1).clamp(1, 4), "size": body.size.unwrap_or_else(|| "1024x1024".into()), "output_format": "png", "response_format": "url", "watermark": body.watermark.unwrap_or(false) });
+    let ip = client_ip(&headers, &addr);
+    if !rate_limit(&state, &ip, 20, Duration::from_secs(60)).await {
+        return error(StatusCode::TOO_MANY_REQUESTS, "操作太频繁，请稍后再试");
+    }
+    audit_log(&state, &ip, "影像生成", IMAGE_MODEL, prompt).await;
+    let payload = serde_json::json!({ "model": IMAGE_MODEL, "prompt": prompt, "n": body.n.unwrap_or(1).clamp(1, 4), "size": body.size.unwrap_or_else(|| "1024x1024".into()), "output_format": "png", "response_format": "url", "watermark": body.watermark.unwrap_or(false) });
     match state
         .http
         .post("https://token.sensenova.cn/v1/images/generations")
@@ -421,6 +473,7 @@ async fn generate(
 async fn tts(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<TtsBody>,
 ) -> Response {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
@@ -432,14 +485,11 @@ async fn tts(
             "文本不能为空且不能超过 4000 个字符",
         );
     }
-    audit_log(
-        &state,
-        &addr.ip().to_string(),
-        "语音生成",
-        "mimo-v2.5-tts",
-        text,
-    )
-    .await;
+    let ip = client_ip(&headers, &addr);
+    if !rate_limit(&state, &ip, 30, Duration::from_secs(60)).await {
+        return error(StatusCode::TOO_MANY_REQUESTS, "操作太频繁，请稍后再试");
+    }
+    audit_log(&state, &ip, "语音生成", "mimo-v2.5-tts", text).await;
     let style = body
         .style
         .as_deref()
@@ -452,6 +502,49 @@ async fn tts(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("冰糖");
+
+    if state.tts_mode == "local" {
+        let payload = serde_json::json!({
+            "text": text,
+            "voice": voice,
+            "language": "zh",
+            "response_format": "pcm"
+        });
+        let url = format!(
+            "{}/v1/audio/speech",
+            state.tts_base_url.trim_end_matches('/')
+        );
+        let res = match state.http.post(&url).json(&payload).send().await {
+            Ok(res) if res.status().is_success() => res,
+            Ok(res) => {
+                let status = res.status();
+                let detail = res.text().await.unwrap_or_default();
+                tracing::warn!(%status, %detail, "local TTS request failed");
+                return error(StatusCode::BAD_GATEWAY, "本地语音服务暂时不可用");
+            }
+            Err(err) => {
+                tracing::error!(%err, "local TTS request error");
+                return error(StatusCode::BAD_GATEWAY, "无法连接本地语音服务");
+            }
+        };
+        let mut headers = HeaderMap::new();
+        if let Some(rate) = res.headers().get("x-audio-sample-rate").and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u32>().ok()) {
+            headers.insert("x-audio-sample-rate", HeaderValue::from(rate));
+        }
+        let body_bytes = match res.bytes().await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                tracing::error!(%err, "local TTS body read failed");
+                return error(StatusCode::BAD_GATEWAY, "本地语音数据读取失败");
+            }
+        };
+        return ([
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ], headers, body_bytes)
+            .into_response();
+    }
+
     let payload = serde_json::json!({
         "model": "mimo-v2.5-tts",
         "messages": [
@@ -542,6 +635,67 @@ async fn tts(
         .into_response()
 }
 
+/// 代理 SenseNova 生成的图片，规避浏览器跨域下载限制。
+/// 只允许 https 且 hostname 在白名单内的 URL，防止 SSRF。
+async fn image_proxy(
+    State(state): State<AppState>,
+    Query(q): Query<ImageProxyQuery>,
+) -> Response {
+    let url = match reqwest::Url::parse(&q.url) {
+        Ok(u) => u,
+        Err(_) => return error(StatusCode::BAD_REQUEST, "图片地址无效"),
+    };
+    if url.scheme() != "https" {
+        return error(StatusCode::BAD_REQUEST, "仅支持 https 图片地址");
+    }
+    let host = url.host_str().unwrap_or_default().to_lowercase();
+    // 白名单条目支持两种写法：example.com 精确匹配；.example.com 匹配该域及其所有子域
+    let allowed = state.image_host_allowlist.iter().any(|h| {
+        if let Some(suffix) = h.strip_prefix('.') {
+            host == suffix || host.ends_with(&format!(".{suffix}"))
+        } else {
+            host == *h
+        }
+    });
+    if !allowed {
+        return error(StatusCode::FORBIDDEN, "不允许代理该图片域名");
+    }
+    match state.http.get(url).send().await {
+        Ok(res) if res.status().is_success() => {
+            let content_type = res
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("image/png")
+                .to_owned();
+            match res.bytes().await {
+                Ok(bytes) => (
+                    [
+                        (header::CONTENT_TYPE, HeaderValue::from_str(&content_type).unwrap()),
+                        (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400")),
+                    ],
+                    bytes,
+                )
+                    .into_response(),
+                Err(_) => error(StatusCode::BAD_GATEWAY, "图片读取失败"),
+            }
+        }
+        Ok(res) => {
+            tracing::warn!(status = %res.status(), "image proxy upstream failed");
+            error(StatusCode::BAD_GATEWAY, "图片源暂时不可用")
+        }
+        Err(err) => {
+            tracing::error!(%err, "image proxy request error");
+            error(StatusCode::BAD_GATEWAY, "无法连接图片源")
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ImageProxyQuery {
+    url: String,
+}
+
 #[tokio::main]
 async fn main() {
     // 从当前工作目录读取 .env；已存在的系统环境变量优先级更高。
@@ -559,15 +713,25 @@ async fn main() {
     let audit_db = Arc::new(Mutex::new(init_audit_db(&audit_db_path, &legacy_log)));
     let state = AppState {
         api_key: env::var("SENSENOVA_API_KEY").expect("SENSENOVA_API_KEY is required"),
-        tts_api_key: env::var("MIMO_API_KEY").expect("MIMO_API_KEY is required"),
+        tts_api_key: env::var("MIMO_API_KEY").unwrap_or_default(),
         tts_base_url: env::var("MIMO_BASE_URL")
             .unwrap_or_else(|_| "https://token-plan-cn.xiaomimimo.com/v1".into()),
+        tts_mode: env::var("TTS_MODE").unwrap_or_else(|_| "mimo".into()),
         page_password: env::var("PAGE_PASSWORD").expect("PAGE_PASSWORD is required"),
         admin_password: env::var("ADMIN_PASSWORD")
             .ok()
             .filter(|p| !p.trim().is_empty()),
         sessions: Default::default(),
         failed_logins: Default::default(),
+        rate_limits: Default::default(),
+        image_host_allowlist: env::var("IMAGE_HOST_ALLOWLIST")
+            .unwrap_or_else(|_| {
+                "token.sensenova.cn,sensenova.cn,cdn.sensenova.cn,.sensecoreapi-oss.cn".into()
+            })
+            .split(',')
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
         audit_db,
         http: Client::builder()
             .timeout(Duration::from_secs(120))
@@ -591,6 +755,13 @@ async fn main() {
     let app = Router::new()
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
+        .route(
+            "/api/image-proxy",
+            get(image_proxy).layer(middleware::from_fn_with_state(
+                state.clone(),
+                require_session,
+            )),
+        )
         .route(
             "/api/session",
             get(session_status).layer(middleware::from_fn_with_state(

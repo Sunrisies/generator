@@ -1,0 +1,11 @@
+# 使用本地交叉编译产物打包，无需下载任何基础镜像
+FROM scratch
+WORKDIR /app
+COPY deploy/build/sensenova-image-generator /usr/local/bin/sensenova-image-generator
+COPY web/dist ./web/dist
+COPY data ./data
+EXPOSE 13333
+ENV PORT=13333
+ENV STATIC_DIR=/app/web/dist
+ENV AUDIT_DB=/app/data/audit.db
+CMD ["/usr/local/bin/sensenova-image-generator"]

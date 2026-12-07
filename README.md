@@ -34,6 +34,7 @@ cargo run --release                                # 启动后端
 - `STATIC_DIR`（可选）：前端静态目录，默认 `web/dist`
 - `AUDIT_DB`（可选）：SQLite 数据库路径，默认 `audit.db`；Docker 中为 `/app/data/audit.db`
 - `AUDIT_LOG_FILE`（可选）：旧 JSONL 日志迁移源，迁移成功后改名为 `.imported`。数据库日志时间按北京时间记录
+- `IMAGE_HOST_ALLOWLIST`（可选）：图片代理允许的域名，逗号分隔。精确匹配写 `example.com`；允许该域所有子域写 `.example.com`（如 `.sensecoreapi-oss.cn` 放行商汤 OSS 图片域名）。默认 `token.sensenova.cn,sensenova.cn,cdn.sensenova.cn,.sensecoreapi-oss.cn`。用于规避浏览器跨域下载限制，同时防止 SSRF
 - 运行镜像是 scratch，不能使用 `docker exec ... sh`；使用 `docker logs image-generator` 查看日志
 - `PORT`：默认 13333
 

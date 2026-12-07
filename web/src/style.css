@@ -5,8 +5,9 @@
   --color-paper: #f4f5ef;
   --color-accent: #df5d3f;
   --color-sage: #c7d9ca;
-  --font-sans: 'Manrope', ui-sans-serif, system-ui, sans-serif;
-  --font-mono: 'DM Mono', monospace;
+  --font-sans: 'Manrope Variable', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI',
+    'Noto Sans CJK SC', system-ui, sans-serif;
+  --font-mono: 'DM Mono', 'PingFang SC', 'Microsoft YaHei UI', ui-monospace, monospace;
 }
 
 html, body {
@@ -17,9 +18,11 @@ html, body {
 body {
   background: #f4f5ef;
   color: #182522;
-  font-family: Manrope, ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-sans);
   background-image: radial-gradient(#50665b99 0.6px, transparent 0.6px);
   background-size: 12px 12px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 textarea, select, input {
@@ -31,8 +34,38 @@ textarea:focus, select:focus, input:focus {
   box-shadow: 0 0 0 3px #df5d3f1c;
 }
 
+/* 卡片：更轻的边框 + 更柔的层次 */
+.panel {
+  border-radius: 20px;
+  border: 1px solid #dce4da;
+  background: color-mix(in srgb, white 62%, transparent);
+  box-shadow:
+    0 1px 0 #ffffffa8 inset,
+    0 18px 50px #2344370b,
+    0 2px 6px #23443708;
+  backdrop-filter: blur(8px);
+}
+
+/* 预览区：晨光氛围渐变 + 细网格，替代原本单薄的纯色 */
 .preview {
-  background: #e9eee7;
+  background:
+    radial-gradient(120% 90% at 72% 8%, #ffe9d9 0%, transparent 55%),
+    radial-gradient(90% 80% at 8% 100%, #d5e6d6 0%, transparent 60%),
+    linear-gradient(160deg, #eef3ea 0%, #e6ece3 100%);
+  position: relative;
+  overflow: hidden;
+}
+
+.preview::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(#50665b14 1px, transparent 1px),
+    linear-gradient(90deg, #50665b14 1px, transparent 1px);
+  background-size: 28px 28px;
+  mask-image: radial-gradient(70% 70% at 50% 50%, #000 30%, transparent 100%);
+  pointer-events: none;
 }
 
 .preview::after {
@@ -40,14 +73,205 @@ textarea:focus, select:focus, input:focus {
   position: absolute;
   right: 22px;
   bottom: 18px;
-  font: 11px 'DM Mono', monospace;
+  font: 11px var(--font-mono);
+  letter-spacing: 0.14em;
   color: #87968e;
 }
 
 .result img {
-  max-width: 100%;
-  max-height: 100%;
+  /* 用 object-contain 让图片等比缩放进预览框，一定完整显示且不变形 */
+  width: 100%;
+  height: 100%;
   object-fit: contain;
+  padding: 12px;
+  border-radius: 12px;
+}
+
+/* ============ 抽卡式揭示动画 ============ */
+.gacha-stage {
+  padding-top: 4px;
+}
+
+.gacha-card {
+  width: 132px;
+  height: 184px;
+  perspective: 900px;
+}
+
+.gacha-card-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  animation: gacha-float 3s ease-in-out infinite;
+}
+
+.gacha-card.gacha-shake .gacha-card-inner {
+  animation: gacha-float 1.1s ease-in-out infinite;
+}
+
+.gacha-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  border-radius: 16px;
+  border: 1px solid #d8c9a8;
+  box-shadow: 0 16px 40px #18252226, inset 0 0 0 4px #f4f5ef, inset 0 0 0 5px #d8c9a8;
+}
+
+.gacha-back {
+  overflow: hidden;
+  background:
+    radial-gradient(120% 90% at 50% 0%, #fff4e2 0%, transparent 60%),
+    linear-gradient(155deg, #2b3a34 0%, #182522 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.gacha-sheen {
+  position: absolute;
+  top: -60%;
+  left: -60%;
+  width: 60%;
+  height: 220%;
+  background: linear-gradient(90deg, transparent, #ffffff33, transparent);
+  transform: rotate(24deg);
+  animation: gacha-sheen 2.6s ease-in-out infinite;
+}
+
+.gacha-emblem {
+  font-size: 38px;
+  color: #e9c987;
+  text-shadow: 0 0 18px #e9c98788;
+}
+
+.gacha-brand {
+  font: 10px var(--font-mono);
+  letter-spacing: 0.12em;
+  color: #cbb98f;
+}
+
+.gacha-front {
+  transform: rotateY(180deg);
+  background: linear-gradient(155deg, #fff8ec, #f4ead6);
+}
+
+@keyframes gacha-float {
+  0%, 100% { transform: translateY(0) rotateZ(-2deg); }
+  50% { transform: translateY(-10px) rotateZ(2deg); }
+}
+
+@keyframes gacha-sheen {
+  0% { left: -60%; }
+  60%, 100% { left: 140%; }
+}
+
+/* 揭示：翻牌 + 金光扫过 */
+.result-reveal img {
+  animation: reveal-flip 0.7s cubic-bezier(.2, .8, .2, 1) both;
+}
+
+.result-reveal::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, #fff3cfcc 0%, transparent 60%);
+  animation: reveal-flash 0.7s ease-out both;
+}
+
+@keyframes reveal-flip {
+  0% { transform: perspective(900px) rotateY(90deg) scale(.85); opacity: 0; filter: brightness(2); }
+  60% { filter: brightness(1.35); }
+  100% { transform: perspective(900px) rotateY(0) scale(1); opacity: 1; filter: brightness(1); }
+}
+
+@keyframes reveal-flash {
+  0% { opacity: 0; transform: scale(.6); }
+  40% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1.3); }
+}
+
+/* 稀有度徽章 */
+.rarity-badge {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  font: 700 13px var(--font-mono);
+  letter-spacing: .05em;
+  background: #ffffffdd;
+  border: 1px solid #dce4da;
+  color: #6b7b74;
+  box-shadow: 0 6px 18px #1825221a;
+  animation: badge-pop .45s cubic-bezier(.2, 1.4, .4, 1) both;
+}
+
+.rarity-star { font-size: 14px; }
+
+.rarity-r { color: #2f6b46; border-color: #8fb99d; }
+.rarity-sr { color: #2f5fa8; border-color: #7fa4dd; background: #eef4ffdd; }
+.rarity-ssr {
+  color: #a8761a;
+  border-color: #e9c987;
+  background: linear-gradient(135deg, #fff8e0, #ffe9b8);
+  box-shadow: 0 6px 24px #e9c98788;
+}
+.rarity-ssr .rarity-star { color: #df9b2b; text-shadow: 0 0 10px #df9b2b88; }
+
+@keyframes badge-pop {
+  0% { transform: scale(.4) rotate(-12deg); opacity: 0; }
+  100% { transform: scale(1) rotate(0); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gacha-card-inner, .gacha-card.gacha-shake .gacha-card-inner, .gacha-sheen { animation: none; }
+  .result-reveal img, .result-reveal::after, .rarity-badge { animation: none; }
+}
+
+/* 中文标题：负字距在中文里会挤在一起，改成宽松并加行高 */
+h1 {
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+h1 i {
+  font-style: normal;
+  color: #df5d3f;
+  position: relative;
+}
+
+/* 按钮：主操作更有分量 */
+.btn-primary {
+  background: #182522;
+  color: #fff;
+  font-weight: 700;
+  border-radius: 14px;
+  transition: transform 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  box-shadow: 0 10px 24px #1825221f;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #df5d3f;
+  box-shadow: 0 14px 30px #df5d3f33;
+  transform: translateY(-1px);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.btn-primary:disabled {
+  cursor: wait;
+  opacity: 0.55;
 }
 
 .fade-enter-active, .fade-leave-active {
@@ -70,4 +294,14 @@ textarea:focus, select:focus, input:focus {
   width: 40%;
   background: #df5d3f;
   animation: slidebar 1.1s ease-in-out infinite;
+}
+
+/* 空状态呼吸动画 */
+@keyframes breathe {
+  0%, 100% { transform: scale(1); opacity: 0.5; }
+  50% { transform: scale(1.08); opacity: 0.9; }
+}
+
+.breathe {
+  animation: breathe 3.2s ease-in-out infinite;
 }

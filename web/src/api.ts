@@ -25,15 +25,30 @@ interface ImageGenerationResponse {
   data?: Array<{ url?: string }>
 }
 
+const REQUEST_TIMEOUT_MS = 180_000
+
 async function request(path: string, options: RequestInit = {}): Promise<Response> {
-  return fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  })
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  try {
+    return await fetch(path, {
+      headers: { 'Content-Type': 'application/json' },
+      ...options,
+      signal: options.signal ?? controller.signal,
+    })
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') {
+      throw new Error('请求超时，请稍后重试')
+    }
+    throw new Error('网络连接失败，请检查网络')
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 async function readError(res: Response, fallback: string): Promise<never> {
   const body = (await res.json().catch(() => ({}))) as ErrorBody
+  if (res.status === 429) throw new Error(body.error || '操作太频繁，请稍后再试')
   throw new Error(body.error || fallback)
 }
 
@@ -103,7 +118,8 @@ export async function generateImage(params: GenerateImageParams): Promise<string
   if (!res.ok) throw new Error(body.error || '生成失败')
   const url = body.data?.[0]?.url
   if (!url) throw new Error('未收到图片地址')
-  return url
+  // 通过服务端代理加载图片，规避跨域问题（下载按钮可用）
+  return `/api/image-proxy?url=${encodeURIComponent(url)}`
 }
 
 /**
@@ -120,6 +136,7 @@ export async function generateSpeech(
   if (!res.ok) await readError(res, '生成失败')
   if (!res.body) throw new Error('浏览器不支持流式读取')
 
+  const sampleRate = Number(res.headers.get('x-audio-sample-rate') || 24000) || 24000
   const reader = res.body.getReader()
   const chunks: Uint8Array[] = []
   let received = 0
@@ -129,15 +146,14 @@ export async function generateSpeech(
     if (!value) continue
     chunks.push(value)
     received += value.length
-    // PCM int16 / 单声道 / 24000Hz：字节数 ÷ 48000 = 秒
-    onProgress?.(received / 48000)
+    // PCM int16 / 单声道：字节数 ÷ (采样率 × 2) = 秒
+    onProgress?.(received / (sampleRate * 2))
   }
   if (!received) throw new Error('未收到语音数据')
-  return { blob: buildWav(chunks, received), seconds: received / 48000 }
+  return { blob: buildWav(chunks, received, sampleRate), seconds: received / (sampleRate * 2) }
 }
 
-function buildWav(chunks: Uint8Array[], total: number): Blob {
-  const rate = 24000
+function buildWav(chunks: Uint8Array[], total: number, rate: number): Blob {
   const pcm = new Uint8Array(total)
   let offset = 0
   for (const chunk of chunks) {

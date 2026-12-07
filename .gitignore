@@ -3,3 +3,14 @@
 web/node_modules
 web/dist
 audit.log
+__pycache__/
+*.pyc
+# 本地运行产生的数据/日志
+audit.db
+*.log
+# 本地部署配置（含服务器信息），模板见 server.local.env.example
+deploy/server.local.env
+# 本地交叉编译产物与镜像包
+deploy/build/
+# 头脑风暴临时产物
+.superpowers/
